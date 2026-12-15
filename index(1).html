@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32 Control Center</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; padding: 28px 16px;
+      background: #101827; color: #edf2f7;
+      font-family: system-ui, -apple-system, "Noto Sans TC", sans-serif;
+      display: flex; justify-content: center;
+    }
+    main { width: 100%; max-width: 520px; }
+    h1 { margin: 8px 0 6px; font-size: 28px; }
+    .sub { color: #9aa9bd; margin: 0 0 24px; }
+    .panel {
+      background: #1b293b; border: 1px solid #30435b;
+      border-radius: 18px; padding: 18px; margin-bottom: 16px;
+    }
+    button {
+      border: 0; border-radius: 12px; padding: 13px 16px;
+      font-size: 15px; font-weight: 700; cursor: pointer;
+      color: white; background: #2563eb;
+    }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .connect { width: 100%; background: #0d9488; }
+    .disconnect { width: 100%; background: #475569; margin-top: 10px; }
+    .status { color: #a9bad0; font-size: 14px; margin-top: 12px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .led {
+      background: #22344a; border: 1px solid #3b506b;
+      border-radius: 15px; padding: 15px;
+    }
+    .led h2 { font-size: 17px; margin: 0 0 12px; }
+    .state { color: #a9bad0; font-size: 13px; margin-bottom: 12px; }
+    .state.on { color: #86efac; }
+    .led button { width: 100%; }
+    .all { display: flex; gap: 10px; }
+    .all button { flex: 1; }
+    .off { background: #475569; }
+    .hint { color: #91a2b8; font-size: 13px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>ESP32 Control Center</h1>
+  <p class="sub">透過 Bluetooth LE 控制四顆 LED</p>
+
+  <section class="panel">
+    <button class="connect" id="connectBtn">連接 ESP32</button>
+    <button class="disconnect" id="disconnectBtn" disabled>中斷連線</button>
+    <div class="status" id="connectionStatus">尚未連線</div>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin:0 0 14px;font-size:18px;">全部控制</h2>
+    <div class="all">
+      <button id="allOn" disabled>全部開啟</button>
+      <button class="off" id="allOff" disabled>全部關閉</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin:0 0 14px;font-size:18px;">單獨控制</h2>
+    <div class="grid" id="ledGrid">
+      <div class="led"><h2>LED 1</h2><div class="state" id="state1">狀態：未知</div><button id="led1" disabled>切換</button></div>
+      <div class="led"><h2>LED 2</h2><div class="state" id="state2">狀態：未知</div><button id="led2" disabled>切換</button></div>
+      <div class="led"><h2>LED 3</h2><div class="state" id="state3">狀態：未知</div><button id="led3" disabled>切換</button></div>
+      <div class="led"><h2>LED 4</h2><div class="state" id="state4">狀態：未知</div><button id="led4" disabled>切換</button></div>
+    </div>
+  </section>
+  <p class="hint">使用方式：用 Android Chrome 開啟這個網頁，按「連接 ESP32」，選擇 ESP32-LED，允許藍牙連線即可。手機與 ESP32 不需要連同一個 Wi-Fi。</p>
+</main>
+
+<script>
+const SERVICE_UUID = "12345678-1234-1234-1234-1234567890ab";
+const CHARACTERISTIC_UUID = "abcdefab-1234-1234-1234-abcdefabcdef";
+
+let device = null;
+let characteristic = null;
+let states = [false, false, false, false];
+
+const $ = id => document.getElementById(id);
+
+function setConnected(connected) {
+  $("connectionStatus").textContent = connected ? "已連線：ESP32-LED" : "尚未連線";
+  $("connectBtn").disabled = connected;
+  $("disconnectBtn").disabled = !connected;
+  $("allOn").disabled = !connected;
+  $("allOff").disabled = !connected;
+  for (let i = 1; i <= 4; i++) $("led" + i).disabled = !connected;
+}
+
+function render() {
+  states.forEach((on, i) => {
+    const el = $("state" + (i + 1));
+    el.textContent = "狀態：" + (on ? "開啟" : "關閉");
+    el.className = on ? "state on" : "state";
+    $("led" + (i + 1)).textContent = on ? "關閉 LED" : "開啟 LED";
+  });
+}
+
+function handleStatus(event) {
+  const value = new TextDecoder().decode(event.target.value).trim();
+  if (/^[01]{4}$/.test(value)) {
+    states = value.split("").map(x => x === "1");
+    render();
+  }
+}
+
+async function sendCommand(command) {
+  if (!characteristic) return;
+  try {
+    await characteristic.writeValueWithResponse(new TextEncoder().encode(command));
+  } catch (error) {
+    $("connectionStatus").textContent = "傳送失敗：" + error.message;
+  }
+}
+
+async function connectBLE() {
+  try {
+    $("connectionStatus").textContent = "正在搜尋 ESP32…";
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ name: "ESP32-LED" }],
+      optionalServices: [SERVICE_UUID]
+    });
+    device.addEventListener("gattserverdisconnected", () => {
+      characteristic = null;
+      setConnected(false);
+      $("connectionStatus").textContent = "藍牙已中斷";
+    });
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    characteristic = await service.getCharacteristic(CHARACTERISTIC_UUID);
+    await characteristic.startNotifications();
+    characteristic.addEventListener("characteristicvaluechanged", handleStatus);
+    const initial = await characteristic.readValue();
+    const initialText = new TextDecoder().decode(initial).trim();
+    if (/^[01]{4}$/.test(initialText)) {
+      states = initialText.split("").map(x => x === "1");
+      render();
+    }
+    setConnected(true);
+  } catch (error) {
+    $("connectionStatus").textContent = "連線失敗：" + error.message;
+    setConnected(false);
+  }
+}
+
+$("connectBtn").addEventListener("click", () => {
+  if (!navigator.bluetooth) {
+    $("connectionStatus").textContent = "目前瀏覽器不支援 Web Bluetooth，請使用 Android Chrome 並以 HTTPS 開啟。";
+    return;
+  }
+  connectBLE();
+});
+
+$("disconnectBtn").addEventListener("click", () => {
+  if (device && device.gatt.connected) device.gatt.disconnect();
+});
+
+$("allOn").addEventListener("click", () => sendCommand("ALL:1"));
+$("allOff").addEventListener("click", () => sendCommand("ALL:0"));
+
+for (let i = 1; i <= 4; i++) {
+  $("led" + i).addEventListener("click", () => {
+    sendCommand("L" + i + ":" + (states[i - 1] ? "0" : "1"));
+  });
+}
+
+render();
+setConnected(false);
+</script>
+</body>
+</html>
